@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import logging
 from datetime import datetime
@@ -7,6 +8,10 @@ from typing import Optional
 import config
 
 logger = logging.getLogger(__name__)
+
+
+class DatabaseNotReadyError(RuntimeError):
+    """Raised when the decrypted database has not been generated yet."""
 
 # Message content type constants
 MSG_TYPE_TEXT = 1
@@ -19,13 +24,47 @@ MSG_TYPE_APPROVAL = 1400
 MSG_TYPE_VIDEO_CALL = 1101
 
 
-def get_connection(db_path=None):
-    """Get a SQLite connection to the decrypted database."""
+def is_db_ready(db_path=None):
+    """Return True if the decrypted database exists and contains the expected schema."""
     if db_path is None:
         db_path = config.DECRYPTED_DB_PATH
+    if not os.path.isfile(db_path) or os.path.getsize(db_path) == 0:
+        return False
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tbconversation'"
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def get_connection(db_path=None):
+    """Get a SQLite connection to the decrypted database.
+
+    Raises DatabaseNotReadyError if the database has not been decrypted yet
+    (never creates an empty database file on its own).
+    """
+    if db_path is None:
+        db_path = config.DECRYPTED_DB_PATH
+    if not os.path.isfile(db_path) or os.path.getsize(db_path) == 0:
+        raise DatabaseNotReadyError("解密后的数据库尚未生成，请先执行同步")
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tbconversation'"
+        ).fetchone()
+    except sqlite3.DatabaseError as e:
+        conn.close()
+        raise DatabaseNotReadyError(f"无法读取解密后的数据库: {e}") from e
+    if row is None:
+        conn.close()
+        raise DatabaseNotReadyError("解密后的数据库不完整（缺少数据表），请重新同步")
     return conn
 
 
@@ -74,7 +113,10 @@ def get_conversations(conn, limit=100, offset=0, keyword=None):
             other_uid = parts[1] if parts[0] == config.USER_UID else parts[0]
             conv["other_uid"] = other_uid
             # Try to get the other user's name
-            user = get_user_profile(conn, int(other_uid))
+            try:
+                user = get_user_profile(conn, int(other_uid))
+            except (TypeError, ValueError):
+                user = None
             if user and user.get("nick"):
                 conv["title"] = user["nick"]
             elif user and user.get("realName"):

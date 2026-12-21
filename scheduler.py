@@ -6,7 +6,7 @@ from datetime import datetime
 import config
 from decrypt import sync_decrypt
 from exporter import export_incremental
-from parser import get_connection, get_latest_message_time
+from parser import get_connection, get_latest_message_time, is_db_ready
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,9 @@ def _save_state():
 
 def get_sync_state():
     """Get current sync state."""
-    return _sync_state.copy()
+    state = _sync_state.copy()
+    state["db_ready"] = is_db_ready()
+    return state
 
 
 def do_sync(full=False):

@@ -86,6 +86,26 @@ let _convTotal = 0;       // total from API
 let _convLoading = false; // prevent duplicate loads
 let _convFilter = 'all';  // all | group | single
 let _convSearch = '';     // search keyword
+let _notReadyTimer = null;
+
+function renderDbNotReady() {
+    _convTotal = 0;
+    state.conversations = [];
+    document.getElementById('convCount').textContent = '0/0';
+    document.getElementById('convList').innerHTML =
+        '<div style="padding:20px;text-align:center;color:#999;line-height:1.8">' +
+        '数据库尚未解密，正在等待同步完成...' +
+        '<br><span style="font-size:12px">如长时间无响应，请点击右上角「手动同步」</span>' +
+        '</div>';
+    // Poll until the database is ready
+    if (!_notReadyTimer) {
+        _notReadyTimer = setTimeout(() => {
+            _notReadyTimer = null;
+            loadSyncStatus();
+            loadConversations(true);
+        }, 3000);
+    }
+}
 
 async function loadConversations(reset = false) {
     if (reset) {
@@ -106,10 +126,17 @@ async function loadConversations(reset = false) {
 
     try {
         const data = await apiGet(`/api/conversations?${params}`);
+        if (data.db_ready === false) {
+            renderDbNotReady();
+            return;
+        }
         _convTotal = data.total;
         state.conversations = reset ? data.conversations : [...state.conversations, ...data.conversations];
         state.convOffset += data.conversations.length;
         renderConversations(_convTotal);
+    } catch (e) {
+        document.getElementById('convList').innerHTML =
+            '<div style="padding:20px;text-align:center;color:#c00">加载会话失败: ' + escapeHtml(e.message) + '</div>';
     } finally {
         _convLoading = false;
     }
@@ -447,12 +474,19 @@ async function loadSyncStatus() {
     try {
         const state = await apiGet('/api/sync/status');
         const el = document.getElementById('syncStatus');
+        el.title = '';
         if (state.is_syncing) {
             el.textContent = '同步中...';
+        } else if (state.last_error) {
+            const err = String(state.last_error);
+            el.textContent = '同步失败: ' + (err.length > 60 ? err.slice(0, 60) + '...' : err);
+            el.title = err;
         } else if (state.last_sync_time_str) {
             el.textContent = `上次同步: ${state.last_sync_time_str}`;
-        } else {
+        } else if (state.db_ready === false) {
             el.textContent = '尚未同步';
+        } else {
+            el.textContent = '就绪';
         }
     } catch (e) {
         document.getElementById('syncStatus').textContent = '状态未知';
@@ -465,7 +499,9 @@ async function triggerSync() {
     btn.textContent = '同步中...';
 
     try {
-        await apiPost('/api/sync/trigger');
+        const resp = await fetch(API_BASE + '/api/sync/trigger', { method: 'POST' });
+        // 409 means a sync is already running — just wait for it
+        if (!resp.ok && resp.status !== 409) throw new Error(`API error: ${resp.status}`);
         document.getElementById('syncStatus').textContent = '同步已触发...';
 
         // Poll for completion
@@ -477,7 +513,11 @@ async function triggerSync() {
                     btn.disabled = false;
                     btn.textContent = '手动同步';
                     loadSyncStatus();
-                    // Reload conversations if we have one selected
+                    if (s.last_error) {
+                        alert('同步失败: ' + s.last_error);
+                    }
+                    // Reload conversations (also picks up a newly decrypted DB)
+                    loadConversations(true);
                     if (state.currentCid) {
                         loadMessages();
                     }
@@ -774,9 +814,10 @@ function init() {
                     if (!s.is_syncing) {
                         clearInterval(poll);
                         btn.disabled = false;
-                        progress.textContent = s.last_export_path ? '导出完成' : '同步完成';
+                        progress.textContent = s.last_error ? ('导出失败: ' + s.last_error) : (s.last_export_path ? '导出完成' : '同步完成');
                         loadExports();
-                        setTimeout(() => { progress.textContent = ''; }, 5000);
+                        loadConversations(true);
+                        setTimeout(() => { progress.textContent = ''; }, 8000);
                     } else {
                         progress.textContent = '导出中，请稍候...';
                     }

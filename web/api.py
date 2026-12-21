@@ -1,12 +1,21 @@
 import os
 import logging
+import threading
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 import config
-from parser import get_connection, get_conversations, get_messages, search_messages, get_conversation_stats
+from parser import (
+    get_connection,
+    get_conversations,
+    get_messages,
+    search_messages,
+    get_conversation_stats,
+    is_db_ready,
+    DatabaseNotReadyError,
+)
 from scheduler import get_sync_state, do_sync, setup_scheduler
 
 logger = logging.getLogger(__name__)
@@ -31,6 +40,14 @@ async def startup():
     _scheduler = setup_scheduler(app)
     _scheduler.start()
     logger.info("Scheduler started")
+
+    # First run: the decrypted DB doesn't exist yet — decrypt automatically in background
+    if not is_db_ready():
+        if os.path.exists(config.ENCRYPTED_DB):
+            logger.info("Decrypted database not found, starting initial sync in background")
+            threading.Thread(target=do_sync, daemon=True).start()
+        else:
+            logger.warning(f"Encrypted DingTalk database not found: {config.ENCRYPTED_DB}")
 
 
 @app.on_event("shutdown")
@@ -61,6 +78,14 @@ if os.path.isdir(STATIC_DIR):
 
 # --- API Routes ---
 
+def _try_connect():
+    """Open the decrypted DB, or return None if it is not ready yet."""
+    try:
+        return get_connection()
+    except DatabaseNotReadyError:
+        return None
+
+
 @app.get("/api/config")
 async def api_config():
     """Return public configuration for the frontend."""
@@ -73,9 +98,12 @@ async def api_conversations(
     offset: int = Query(0, ge=0),
     keyword: str = Query(None),
 ):
-    conn = get_connection()
+    conn = _try_connect()
+    if conn is None:
+        return {"total": 0, "conversations": [], "db_ready": False}
     try:
         result = get_conversations(conn, limit=limit, offset=offset, keyword=keyword)
+        result["db_ready"] = True
         return result
     finally:
         conn.close()
@@ -89,7 +117,9 @@ async def api_messages(
     since: int = Query(None, description="Since timestamp (ms)"),
     until: int = Query(None, description="Until timestamp (ms)"),
 ):
-    conn = get_connection()
+    conn = _try_connect()
+    if conn is None:
+        return {"total": 0, "messages": [], "db_ready": False}
     try:
         result = get_messages(conn, cid, limit=limit, offset=offset, since_time=since, until_time=until)
         return result
@@ -103,7 +133,9 @@ async def api_search(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
-    conn = get_connection()
+    conn = _try_connect()
+    if conn is None:
+        return {"query": q, "total": 0, "messages": [], "db_ready": False}
     try:
         results = search_messages(conn, q, limit=limit, offset=offset)
         return {"query": q, "total": len(results), "messages": results}
@@ -113,7 +145,16 @@ async def api_search(
 
 @app.get("/api/stats")
 async def api_stats():
-    conn = get_connection()
+    conn = _try_connect()
+    if conn is None:
+        return {
+            "total_conversations": 0,
+            "total_messages": 0,
+            "single_chats": 0,
+            "group_chats": 0,
+            "total_users": 0,
+            "db_ready": False,
+        }
     try:
         stats = get_conversation_stats(conn)
         return stats
@@ -134,7 +175,6 @@ async def api_sync_trigger(full: bool = Query(False)):
         raise HTTPException(status_code=409, detail="Sync already in progress")
 
     # Run sync in background thread to avoid blocking
-    import threading
     thread = threading.Thread(target=do_sync, kwargs={"full": full}, daemon=True)
     thread.start()
 
@@ -148,8 +188,8 @@ async def api_export_selected(body: dict):
     since_time = body.get("since_time")  # optional ms timestamp
     if not cids:
         raise HTTPException(status_code=400, detail="No conversations selected")
-
-    import threading
+    if not is_db_ready():
+        raise HTTPException(status_code=409, detail="数据库尚未解密，请先执行同步")
 
     thread = threading.Thread(
         target=_do_export_selected, args=(cids, since_time), daemon=True

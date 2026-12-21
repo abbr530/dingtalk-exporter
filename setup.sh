@@ -26,18 +26,14 @@ echo "[2/3] 安装 Python 依赖..."
 $PYTHON -m pip install -r requirements.txt
 echo "  依赖安装完成"
 
-# Check dingwave
+# Decryption is built in (V2 + V3), no external tool needed
 echo ""
-echo "[3/3] 检查 dingwave 解密工具..."
-if [ -f "tools/dingwave" ]; then
-    echo "  已找到 tools/dingwave"
-elif [ -f "tools/dingwave.exe" ]; then
-    echo "  已找到 tools/dingwave.exe"
-else
-    echo "  [警告] 未找到 dingwave"
-    echo "  请从 https://github.com/p1g3/dingwave/releases 下载"
-    echo "  解压后将二进制文件放入 tools/ 目录并确保有执行权限 (chmod +x tools/dingwave)"
+echo "[3/3] 检查解密组件..."
+if ! $PYTHON -c "import cryptography" &> /dev/null; then
+    echo "  [错误] cryptography 未安装，请重新运行 pip install -r requirements.txt"
+    exit 1
 fi
+echo "  内置解密组件已就绪（支持 V2/V3，无需 dingwave）"
 
 echo ""
 echo "========================================"
