@@ -30,16 +30,16 @@ if errorlevel 1 (
 )
 echo   依赖安装完成
 
-:: Check dingwave
+:: Decryption is built in (V2 + V3), no external tool needed
 echo.
-echo [3/3] 检查 dingwave 解密工具...
-if exist "tools\dingwave.exe" (
-    echo   已找到 tools\dingwave.exe
-) else (
-    echo   [警告] 未找到 tools\dingwave.exe
-    echo   请从 https://github.com/p1g3/dingwave/releases 下载
-    echo   下载 dingwave_windows_amd64.zip，解压后将 dingwave.exe 放入 tools\ 目录
+echo [3/3] 检查解密组件...
+python -c "import cryptography" >nul 2>&1
+if errorlevel 1 (
+    echo   [错误] cryptography 未安装，请重新运行 pip install -r requirements.txt
+    pause
+    exit /b 1
 )
+echo   内置解密组件已就绪（支持 V2/V3，无需 dingwave）
 
 echo.
 echo ========================================

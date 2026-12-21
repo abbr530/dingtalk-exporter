@@ -1,10 +1,58 @@
 import os
 import sys
+import re
 import logging
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 logger = logging.getLogger(__name__)
+
+
+def clean_uid(uid):
+    """Normalize a DingTalk UID (strip whitespace and the @dingding suffix)."""
+    uid = str(uid or "").strip()
+    if uid.endswith("@dingding"):
+        uid = uid[: -len("@dingding")]
+    return uid
+
+
+def _detect_real_uid_from_logs(dingtalk_base):
+    """Detect the numeric DingTalk UID from the client's logs.
+
+    V3 data directories are named with a 20-char hex hash (<hash>_v3) instead
+    of the numeric UID. The real numeric UID is needed for key derivation and
+    for identifying single chats; DingTalk writes it to gaea.log as
+    ``real_uid=<uid>@dingding``.
+    """
+    log_dir = os.path.join(dingtalk_base, "log")
+    if not os.path.isdir(log_dir):
+        return None
+
+    try:
+        log_files = [
+            os.path.join(log_dir, f)
+            for f in os.listdir(log_dir)
+            if f.lower().startswith("gaea.log")
+            and os.path.isfile(os.path.join(log_dir, f))
+        ]
+    except OSError:
+        return None
+
+    # Newest logs first
+    log_files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    pattern = re.compile(rb"real_uid=(\d+)")
+
+    for path in log_files[:5]:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        matches = pattern.findall(data)
+        if matches:
+            return matches[-1].decode("ascii")
+
+    return None
 
 
 def _detect_dingtalk_user():
@@ -18,7 +66,7 @@ def _detect_dingtalk_user():
       DINGTALK_DATA_DIR  — full path to the *_v2 directory
     """
     # Environment variables take highest priority
-    env_uid = os.environ.get("DINGTALK_UID", "").strip()
+    env_uid = clean_uid(os.environ.get("DINGTALK_UID", ""))
     env_dir = os.environ.get("DINGTALK_DATA_DIR", "").strip()
 
     if env_uid and env_dir:
@@ -69,27 +117,42 @@ def _detect_dingtalk_user():
                 if os.path.isdir(full_path):
                     db_file = os.path.join(full_path, "DBFiles", "dingtalk.db")
                     if os.path.exists(db_file):
-                        uid = entry.rsplit("_v", 1)[0]
+                        folder_uid = entry.rsplit("_v", 1)[0]
                         mtime = os.path.getmtime(db_file)
-                        v2_dirs.append((uid, full_path, mtime))
+                        v2_dirs.append((folder_uid, full_path, mtime, dingtalk_base))
 
     if not v2_dirs:
         return None, None
 
     if len(v2_dirs) == 1:
-        uid, path, _ = v2_dirs[0]
-        logger.info(f"Auto-detected DingTalk user: UID={uid}")
-        return path, uid
+        selected = v2_dirs[0]
+    else:
+        # Multiple users: pick the one with most recently modified database
+        v2_dirs.sort(key=lambda x: x[2], reverse=True)
+        selected = v2_dirs[0]
+        all_uids = [f"  UID={u} (path={p})" for u, p, _, _ in v2_dirs]
+        logger.warning(
+            f"Multiple DingTalk users found, using the most recent:\n"
+            + "\n".join(all_uids)
+            + "\nTo use a different user, set DINGTALK_UID and DINGTALK_DATA_DIR environment variables."
+        )
 
-    # Multiple users: pick the one with most recently modified database
-    v2_dirs.sort(key=lambda x: x[2], reverse=True)
-    uid, path, _ = v2_dirs[0]
-    all_uids = [f"  UID={u} (path={p})" for u, p, _ in v2_dirs]
-    logger.warning(
-        f"Multiple DingTalk users found, using the most recent (UID={uid}):\n"
-        + "\n".join(all_uids)
-        + "\nTo use a different user, set DINGTALK_UID and DINGTALK_DATA_DIR environment variables."
-    )
+    folder_uid, path, _, dingtalk_base = selected
+    uid = folder_uid
+    if path.rstrip("\\/").endswith("_v3"):
+        # V3 directories are named with a hash, not the numeric UID
+        real_uid = _detect_real_uid_from_logs(dingtalk_base)
+        if real_uid:
+            uid = real_uid
+        else:
+            logger.warning(
+                f"Could not detect the numeric DingTalk UID from logs for V3 directory: {path}\n"
+                f"Set DINGTALK_UID to your numeric DingTalk UID (e.g. 1234567890)."
+            )
+    if env_uid:
+        uid = env_uid
+
+    logger.info(f"Auto-detected DingTalk user: UID={uid} (dir={path})")
     return path, uid
 
 
@@ -142,10 +205,13 @@ _detected_dir, _detected_uid = _detect_dingtalk_user()
 DINGTALK_DATA_DIR = _detected_dir or r"C:\Users\<YOUR_USERNAME>\AppData\Roaming\DingTalk\<YOUR_UID>_v2"
 USER_UID = _detected_uid or "<YOUR_UID>"
 
+# Database encryption format: V2 (dir *_v2) or V3 (dir *_v3)
+DINGTALK_DB_VERSION = 3 if DINGTALK_DATA_DIR.rstrip("\\/").endswith("_v3") else 2
+
 ENCRYPTED_DB_DIR = os.path.join(DINGTALK_DATA_DIR, "DBFiles")
 ENCRYPTED_DB = os.path.join(ENCRYPTED_DB_DIR, "dingtalk.db")
 
-# dingwave tool — auto-detected
+# dingwave tool — optional (only V2; native decryption supports V2 and V3)
 DINGWAVE_PATH = _detect_dingwave()
 
 # Sync settings

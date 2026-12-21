@@ -1,6 +1,8 @@
-# Tools — dingwave 解密工具
+# Tools — dingwave 解密工具（可选）
 
-本目录需要放置 **dingwave** 二进制文件，用于解密钉钉数据库。
+> **说明**：当前版本已内置原生 Python 解密，支持 V2 和 V3 数据库，**不再需要** download/放置 dingwave。本目录内容仅作旧版 V2 参考保留。
+
+本目录可以放置 **dingwave** 二进制文件（仅支持 V2 解密），用于解密钉钉数据库。
 
 ## dingwave 是什么？
 

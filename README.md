@@ -6,7 +6,7 @@
 
 ## 功能特性
 
-- **解密**钉钉桌面端 V2 加密 SQLite 数据库（AES ECB + XXTEA）
+- **解密**钉钉桌面端 V2/V3 加密 SQLite 数据库（AES-128-ECB，自动合并 WAL 中的最新消息）
 - **Web 界面**浏览全部会话和消息，支持搜索、筛选、分页
 - **20+ 种消息类型**：文本、图片、文件、语音、富文本、引用、审批、互动卡片等
 - **图片预览** — 包括引用消息和富文本中内嵌的图片
@@ -23,7 +23,7 @@
 
 - Python 3.10+
 - 钉钉桌面客户端已安装并登录过（用于生成本地数据）
-- [dingwave](https://github.com/p1g3/dingwave) 解密工具（放入 `tools/` 目录）
+- 解密由内置的 Python 原生实现完成，支持 V2（`_v2`）和 V3（`_v3`），无需额外下载解密工具
 
 ### 安装
 
@@ -40,11 +40,9 @@ cd dingtalk-exporter
 
 # 安装 Python 依赖
 pip install -r requirements.txt
-
-# 下载 dingwave 解密工具
-# 从 https://github.com/p1g3/dingwave/releases 下载对应平台的二进制文件
-# 放入 tools/ 目录（Windows: dingwave.exe，Linux/Mac: dingwave）
 ```
+
+> 旧版本依赖外部 `tools/dingwave.exe`（仅支持 V2）。现在已内置原生 V2/V3 解密，不再需要该工具。
 
 ### 运行
 
@@ -70,8 +68,10 @@ python main.py
 
 ## 工作原理
 
-1. 复制加密数据库（`dingtalk.db`）到临时目录，避免锁冲突
-2. 使用 [dingwave](https://github.com/p1g3/dingwave) 以用户 UID 为密钥解密数据库
+1. 复制加密数据库（`dingtalk.db`、`-wal`、`-shm`）到临时目录，避免锁冲突
+2. 按版本派生 AES-128 密钥并逐页解密，同时解密 WAL 帧并重建校验链，合并最新消息：
+   - V2（`<uid>_v2`）：`MD5(uid)[:16]`
+   - V3（`<hash>_v3`）：`MD5(PBKDF2-HMAC-SHA1(real_uid + salt, "666DingT", 1000, 32))[:16]`，`salt` 来自 `user_config`，`real_uid` 自动从钉钉日志（`gaea.log*` 中的 `real_uid=`）提取
 3. 读取解密后的 SQLite 数据库（128 个分片消息表：`tbmsg_000`–`tbmsg_127`）
 4. 通过 `im_image_info` 表和 `resource_cache/` 目录解析本地图片路径
 5. 启动 FastAPI Web 应用，提供浏览、搜索和导出功能
@@ -124,7 +124,7 @@ export_20260417_191234/
 dingtalk-exporter/
 ├── config.py          # 配置（自动检测 + 路径、常量）
 ├── main.py            # 入口文件（uvicorn 服务器）
-├── decrypt.py         # 数据库解密（复制 + dingwave）
+├── decrypt.py         # 数据库解密（原生 V2/V3 + WAL 合并）
 ├── parser.py          # 消息解析（SQLite → 结构化数据）
 ├── exporter.py        # 导出为 JSON + 附件打包
 ├── attachment.py      # 附件文件管理
@@ -132,8 +132,7 @@ dingtalk-exporter/
 ├── setup.bat          # Windows 一键安装脚本
 ├── setup.sh           # Linux/Mac 一键安装脚本
 ├── requirements.txt   # Python 依赖
-├── tools/
-│   └── dingwave.exe   # 解密工具（需单独下载）
+├── tools/             # 可选：旧版 V2 dingwave 工具
 └── web/
     ├── api.py         # FastAPI 路由
     └── static/        # 前端页面（HTML/CSS/JS）
@@ -150,7 +149,7 @@ dingtalk-exporter/
 
 ## 已知限制
 
-- 仅支持 V2 加密格式的数据库（`_v2` 文件夹后缀）
+- 支持 V2（`_v2`）和 V3（`_v3`）加密格式的数据库；V3 若无法从日志中自动识别数字 UID，可通过环境变量 `DINGTALK_UID` 手动指定（不带 `@dingding` 后缀）
 - 仅包含钉钉桌面客户端缓存的数据 — 从未在该设备上查看过的消息可能缺失
 - 未缓存到本地的图片会显示占位符
 - 需要在使用过钉钉桌面客户端的电脑上运行
